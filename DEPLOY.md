@@ -24,8 +24,7 @@ curl -I https://page.raangi.ir/
 
 The page references local paths (`/python-docs/`, `/rust-docs/`, `/cargo/`), so it must be served from the same host those directories live on.
 
-- **Caddy** — automatic certificates, nothing to do.
-- **nginx** — use certbot:
+Use certbot:
 
 ```sh
 sudo certbot --nginx -d page.raangi.ir
@@ -36,16 +35,25 @@ sudo certbot --nginx -d page.raangi.ir
 Copy the site files to the server, e.g.:
 
 ```sh
-rsync -av --exclude DEPLOY.md --exclude Caddyfile --exclude nginx.conf.example \
+rsync -av --exclude DEPLOY.md --exclude nginx.conf.example \
   ./ user@server:/var/www/page/
 ```
 
-Then use one of the provided configs:
+Or clone directly on the server:
 
-- `Caddyfile` — for Caddy
-- `nginx.conf.example` — for nginx (drop into `/etc/nginx/sites-available/page.raangi.ir`, symlink into `sites-enabled`, then `sudo nginx -t && sudo systemctl reload nginx`)
+```sh
+git clone https://github.com/ParsaBordbar/page.git /var/www/page
+```
 
-Both serve `/var/www/page/` as the docroot and pass `/python-docs/`, `/rust-docs/` and `/cargo/` through from the same tree.
+Then install the nginx config:
+
+```sh
+sudo cp /var/www/page/nginx.conf.example /etc/nginx/sites-available/page.raangi.ir
+sudo ln -s /etc/nginx/sites-available/page.raangi.ir /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+It serves `/var/www/page/` as the docroot and passes `/python-docs/`, `/rust-docs/` and `/cargo/` through from the same tree.
 
 ## 4. Files in this directory
 
@@ -54,5 +62,4 @@ Both serve `/var/www/page/` as the docroot and pass `/python-docs/`, `/rust-docs
 | `index.html` | The page |
 | `robots.txt` | Allow all crawlers |
 | `sitemap.xml` | Single-URL sitemap for `page.raangi.ir` |
-| `Caddyfile` | Caddy site block |
 | `nginx.conf.example` | nginx server block |
