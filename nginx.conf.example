@@ -1,0 +1,35 @@
+# page.raangi.ir — nginx server block
+# Install:
+#   sudo cp nginx.conf.example /etc/nginx/sites-available/page.raangi.ir
+#   sudo ln -s /etc/nginx/sites-available/page.raangi.ir /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+# TLS handled by certbot: sudo certbot --nginx -d page.raangi.ir
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name page.raangi.ir;
+
+    # certbot will rewrite this block to redirect HTTP -> HTTPS and add the
+    # listen 443 ssl block on the first run.
+
+    root /var/www/page;
+    index index.html;
+
+    # /python-docs/, /rust-docs/, /cargo/ live under the same root
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "public, max-age=3600";
+    }
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Frame-Options "DENY" always;
+    server_tokens off;
+
+    access_log /var/log/nginx/page.raangi.ir.access.log;
+    error_log  /var/log/nginx/page.raangi.ir.error.log;
+}

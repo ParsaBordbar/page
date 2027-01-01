@@ -1,0 +1,23 @@
+# page.raangi.ir — Caddy site block
+# Place in /etc/caddy/ and reference it from the global Caddyfile with:
+#   import /etc/caddy/Caddyfile
+# Caddy obtains and renews the TLS certificate automatically.
+
+page.raangi.ir {
+	root * /var/www/page
+	encode zstd gzip
+
+	# Static docs mirrors live under the same docroot (/python-docs/, /rust-docs/, /cargo/)
+	file_server
+
+	header {
+		# Static page: let the browser cache files briefly
+		Cache-Control "public, max-age=3600"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	try_files {path} /index.html
+}
