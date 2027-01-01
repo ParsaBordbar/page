@@ -16,6 +16,22 @@ server {
     root /var/www/page;
     index index.html;
 
+    # Cargo sparse registry: exact files, real 404s. Cargo must never
+    # receive an HTML fallback here — a 200-with-HTML breaks the protocol.
+    # Content is produced by deploy/sync/sync.sh (or the compose sync job).
+    location /cargo/index/ {
+        try_files $uri =404;
+        default_type application/json;
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+    location /cargo/crates/ {
+        try_files $uri =404;
+        default_type application/octet-stream;
+        add_header Cache-Control "public, max-age=604800" always;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
     # /python-docs/, /rust-docs/, /cargo/ live under the same root
     location / {
         try_files $uri $uri/ /index.html;
