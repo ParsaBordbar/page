@@ -16,9 +16,10 @@ cd deploy
 docker compose up -d --build
 ```
 
-The first run downloads everything (~1–2 GB: docs trees are ~100 MB each
-extracted, the Cargo set is a few hundred MB), then nginx starts. Browse at
-`http://server:8080/`. Change the port with `HTTP_PORT=80 docker compose up -d`.
+The first run downloads everything (~2 GB: rust-docs are ~1 GB extracted
+per version, Python docs ~100 MB each, the capped Cargo set a few hundred
+MB), then nginx starts. Browse at `http://server:8080/`. Change the port
+with `HTTP_PORT=80 docker compose up -d`.
 
 Refresh content any time (idempotent, only fetches what's missing):
 
@@ -80,10 +81,12 @@ Then install `../nginx.conf.example` into the host nginx as described in
 ## Notes & limits
 
 - **Cargo mirror scope**: the top `CARGO_TOP_N` crates by all-time downloads
-  plus their dependency closure, latest stable version of each (prereleases
-  and yanked versions excluded). Crates outside the set 404 — users must
-  remove the `replace-with` override before building projects that need
-  anything else. Bump `CARGO_TOP_N` or re-run the sync to widen the set.
+  plus their dependency closure (capped at `CARGO_MAX_CRATES`, walked
+  breadth-first so the top crates and their nearest deps come first), latest
+  stable version of each (prereleases and yanked versions excluded). Crates
+  outside the set 404 — users must remove the `replace-with` override before
+  building projects that need anything else. Bump `CARGO_TOP_N` /
+  `CARGO_MAX_CRATES` or re-run the sync to widen the set.
 - **Index freshness**: every sync re-fetches all mirrored index entries
   (small JSON files), so new releases of mirrored crates appear on refresh.
 - **Rust target**: rust-docs tarballs are per-target, but the docs content

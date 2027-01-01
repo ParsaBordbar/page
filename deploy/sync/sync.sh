@@ -21,6 +21,10 @@ RUST_BROWSE=${RUST_BROWSE-1.101.0}          # space-separated versions, or "stab
 RUST_ARCHIVE=${RUST_ARCHIVE-"1.100.0 1.99.0"}
 RUST_TARGET=${RUST_TARGET-x86_64-unknown-linux-gnu}
 CARGO_TOP_N=${CARGO_TOP_N-100}
+# Cap on the dependency closure (walked breadth-first, so the top crates
+# and their nearest deps are always mirrored first). Raise it to widen
+# the set; 0 = unlimited.
+CARGO_MAX_CRATES=${CARGO_MAX_CRATES-2000}
 WWW_DIR=${WWW_DIR-$ROOT_DIR/deploy/www}
 SRC_DIR=${SRC_DIR-$ROOT_DIR}
 UA=${UA-"page-mirror-sync/1.0 (+https://page.raangi.ir)"}
@@ -201,11 +205,7 @@ index_path() { # crate name -> sparse index path
   else printf '1/%s\n' "$n"
   fi
 }
-
-latest_stable() { # index file -> newest non-yanked, non-prerelease vers
-  jq -r 'select((.yanked // false) | not) | .vers' "$1" \
-    | grep -v -- - | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1
-}
+export -f index_path   # used by the parallel closure workers
 
 sync_cargo() {
   log "Cargo mirror: top $CARGO_TOP_N crates + dependency closure"
@@ -227,41 +227,73 @@ sync_cargo() {
   mv "$work/queue.top" "$work/queue"
   [ -s "$work/queue" ] || die "crates.io API returned no crates"
   : > "$work/seen"
-
-  local name path ipath latest n_index=0
   : > "$work/versions"
-  while [ -s "$work/queue" ]; do
-    name=$(head -n1 "$work/queue")
-    tail -n +2 "$work/queue" > "$work/queue.new"
-    mv "$work/queue.new" "$work/queue"
-    grep -qxF "$name" "$work/seen" && continue
-    printf '%s\n' "$name" >> "$work/seen"
 
-    path=$(index_path "$name")
-    ipath="$work/index/$path"
-    mkdir -p "$(dirname "$ipath")"
-    if ! fetch "$CRATES_INDEX/$path" -o "$ipath"; then
-      rm -f "$ipath"
-      warn "no index entry for $name"
-      continue
+  # Phase A: wave-parallel BFS over the dependency closure. Each wave
+  # fetches the sparse index entries of all newly discovered crates
+  # concurrently, records the version to mirror, and queues that
+  # version's runtime+build deps for the next wave.
+  local wave=$work/wave depth=0 total=0 capped=0
+  cp "$work/queue" "$wave"
+  rm -rf "$work/out"; mkdir -p "$work/out"
+
+  while [ -s "$wave" ] && [ "$depth" -lt 50 ]; do
+    depth=$((depth + 1))
+    # new names = wave minus already-processed
+    sort -u "$wave" > "$work/wave.s"
+    if [ -s "$work/seen" ]; then sort "$work/seen" > "$work/seen.s"
+    else : > "$work/seen.s"; fi
+    comm -23 "$work/wave.s" "$work/seen.s" > "$work/todo"
+    [ -s "$work/todo" ] || break
+    if [ "$CARGO_MAX_CRATES" -gt 0 ] && [ "$total" -ge "$CARGO_MAX_CRATES" ]; then
+      capped=1
+      break
     fi
-    n_index=$((n_index + 1))
+    if [ "$CARGO_MAX_CRATES" -gt 0 ] \
+       && [ $((total + $(wc -l < "$work/todo" | tr -d ' '))) -gt "$CARGO_MAX_CRATES" ]; then
+      head -n $((CARGO_MAX_CRATES - total)) "$work/todo" > "$work/todo.cap"
+      mv "$work/todo.cap" "$work/todo"
+      capped=1
+    fi
+    cat "$work/todo" >> "$work/seen"
+    total=$((total + $(wc -l < "$work/todo" | tr -d ' ')))
+    log "  closure wave $depth: $(wc -l < "$work/todo" | tr -d ' ') crates ($total walked)"
 
-    latest=$(latest_stable "$ipath")
-    # fall back to any non-yanked version if everything is a prerelease
-    [ -n "$latest" ] || \
-      latest=$(jq -r 'select((.yanked // false) | not) | .vers' "$ipath" | tail -n1)
-
-    # record for phase B; queue runtime + build deps of the chosen version
-    if [ -n "$latest" ]; then
-      printf '%s %s\n' "$name" "$latest" >> "$work/versions"
+    IDXWORK=$work/index OUT=$work/out CRATES_INDEX=$CRATES_INDEX UA=$UA \
+    xargs -P 8 -n 1 bash -c '
+      name=$1
+      path=$(index_path "$name")
+      ipath=$IDXWORK/$path
+      mkdir -p "$(dirname "$ipath")"
+      if ! curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+                --connect-timeout 15 --speed-limit 1024 --speed-time 30 \
+                -A "$UA" -o "$ipath" "$CRATES_INDEX/$path"; then
+        rm -f "$ipath"
+        echo "warning: no index entry for $name" >&2
+        exit 0
+      fi
+      latest=$(jq -r "select((.yanked // false) | not) | .vers" "$ipath" \
+               | grep -v -- - | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)
+      [ -n "$latest" ] || \
+        latest=$(jq -r "select((.yanked // false) | not) | .vers" "$ipath" | tail -n1)
+      [ -n "$latest" ] || exit 0
+      printf "%s %s\n" "$name" "$latest" > "$OUT/$name.vers"
       jq -r --arg v "$latest" \
-        'select(.vers == $v) | .deps[]?
-         | select(.kind == null or .kind == "normal" or .kind == "build")
-         | (.package // .name)' "$ipath" >> "$work/queue" || true
-    fi
+        "select(.vers == \$v) | .deps[]?
+         | select(.kind == null or .kind == \"normal\" or .kind == \"build\")
+         | (.package // .name)" "$ipath" > "$OUT/$name.deps"
+    ' _ < "$work/todo" || warn "closure wave $depth had failures"
+
+    # collect: versions to mirror + dep names for the next wave
+    find "$work/out" -type f -name '*.vers' -exec cat {} + >> "$work/versions" || true
+    : > "$wave"
+    find "$work/out" -type f -name '*.deps' -exec cat {} + >> "$wave" || true
+    rm -rf "$work/out"; mkdir -p "$work/out"
   done
-  echo "  closure: $n_index crates in index, $(wc -l < "$work/versions" | tr -d ' ') to mirror"
+  if [ "$capped" -eq 1 ]; then
+    warn "closure cap reached (CARGO_MAX_CRATES=$CARGO_MAX_CRATES) — crates beyond the cap were not walked"
+  fi
+  echo "  closure: $total crates walked, $(wc -l < "$work/versions" | tr -d ' ') to mirror"
 
   # Phase B: download the .crate files, 8 at a time.
   while read -r name latest; do
@@ -288,16 +320,16 @@ sync_cargo() {
     echo "  all crate files already present"
   fi
 
-  # publish: index entries + sparse registry config pointing at ourselves
+  # publish: index entries (extension-less sparse files) + registry config
   printf '{"dl":"%s/cargo/crates/{crate}"}\n' "${PUBLIC_URL%/}" > "$idx/config.json"
   while IFS= read -r f; do
     path=${f#"$work/index"/}
     mkdir -p "$idx/$(dirname "$path")"
     cp "$f" "$idx/$path"
-  done < <(find "$work/index" -type f -name '*.json')
+  done < <(find "$work/index" -type f)
   rm -rf "$work"
 
-  echo "  index entries: $n_index, crate files: $(find "$crates" -type f | wc -l | tr -d ' ')"
+  echo "  index entries: $(find "$idx" -type f ! -name config.json | wc -l | tr -d ' '), crate files: $(find "$crates" -type f | wc -l | tr -d ' ')"
 }
 
 # ---- landing pages -------------------------------------------------------
@@ -394,7 +426,7 @@ EOF
   { page_style
     cat <<EOF
 <h1>Cargo mirror</h1>
-<p>A sparse Cargo registry serving the top $CARGO_TOP_N crates (by all-time downloads, latest stable release) and their dependency closure, mirrored from crates.io.</p>
+<p>A sparse Cargo registry serving the top $CARGO_TOP_N crates (by all-time downloads, latest stable release) and their dependency closure$( [ "$CARGO_MAX_CRATES" -gt 0 ] && printf -- " — capped at %s crates" "$CARGO_MAX_CRATES"), mirrored from crates.io.</p>
 <p>Point Cargo at it by adding this to <code>~/.cargo/config.toml</code> (or <code>.cargo/config.toml</code> in a project):</p>
 <pre><code>[source.crates-io]
 replace-with = "mirror"
